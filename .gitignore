@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Tool output
+collected/
+loot/
+dpapi_collector_decrypt_log_*.txt
+dpapi_collector_decrypt_result_*.txt
+*.log
+
+# Secrets and collected artifacts
+*.pvk
+*.der
+*.key
+creds.txt
+SYSTEM
+SECURITY
+SAM
+*.hive
+*.secrets
+*.dmp
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local drafts / archives (do not publish)
+dpapi_collector_decrypt.md
+*.rar
+*.zip
+*.7z
+*.tar.gz

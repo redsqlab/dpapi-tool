@@ -7,13 +7,19 @@ import tempfile
 import subprocess
 from Cryptodome.Cipher import AES
 
+try:
+    from impacket.dpapi import DPAPI_BLOB
+    _IMPACKET_DPAPI = True
+except ImportError:
+    _IMPACKET_DPAPI = False
+
 
 def _run_command(cmd, timeout=60):
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return result.stdout, result.stderr
+        return result.stdout, result.stderr, result.returncode
     except Exception as e:
-        return "", str(e)
+        return "", str(e), -1
 
 
 def _clean_hex(s):
@@ -80,6 +86,20 @@ def _unprotect_local_state_key(encrypted_key_b64, masterkey_hex, log_debug=None)
     if not enc_key:
         return None, "empty DPAPI blob in Local State"
 
+    # Prefer the impacket API: no subprocess, no argv secrets, no hexdump
+    # parsing. The CLI below is only a fallback for old/broken installs.
+    if _IMPACKET_DPAPI:
+        try:
+            mk_hex = masterkey_hex[2:] if masterkey_hex.lower().startswith('0x') else masterkey_hex
+            mk = bytes.fromhex(mk_hex)
+            decrypted = DPAPI_BLOB(enc_key).decrypt(mk, entropy=None)
+            if decrypted and len(decrypted) in (16, 24, 32):
+                _dbg(f"chromium: unprotect via impacket API (key_len={len(decrypted)})")
+                return decrypted, None
+            _dbg("chromium: impacket API unprotect returned no key")
+        except Exception as e:
+            _dbg(f"chromium: impacket API unprotect failed: {e}")
+
     tmp_in = tmp_out = None
     try:
         fd, tmp_in = tempfile.mkstemp(prefix='dpapi_blob_')
@@ -92,15 +112,29 @@ def _unprotect_local_state_key(encrypted_key_b64, masterkey_hex, log_debug=None)
 
         cmd = ['impacket-dpapi', 'unprotect', '-file', tmp_in,
                '-key', masterkey_hex, '-outfile', tmp_out]
-        stdout, stderr = _run_command(cmd)
+        stdout, stderr, rc = _run_command(cmd)
 
         aes_key = None
-        if os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 0:
+        if rc == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 0:
             with open(tmp_out, 'rb') as fh:
                 aes_key = fh.read()
+            if len(aes_key) not in (16, 24, 32):
+                aes_key = None
+
         if aes_key is None:
-            # Older impacket builds may not support -outfile.
-            aes_key = _extract_key_from_unprotect(stdout)
+            # Older impacket builds may not support -outfile (argparse prints
+            # usage). Retry without it and parse the stdout hexdump.
+            cmd = ['impacket-dpapi', 'unprotect', '-file', tmp_in,
+                   '-key', masterkey_hex]
+            stdout2, stderr2, rc2 = _run_command(cmd)
+            aes_key = _extract_key_from_unprotect(stdout2)
+            if aes_key is None:
+                # The fallback output is the meaningful error (the first
+                # attempt may contain only argparse usage).
+                stdout, stderr = stdout2, stderr2
+            else:
+                _dbg(f"chromium: unprotect -outfile rc={rc}; used stdout fallback")
+
         if aes_key is None:
             lines = []
             for src, stream in (("stdout", stdout or ""), ("stderr", stderr or "")):
@@ -200,10 +234,13 @@ def decrypt_chromium_with_key(login_data_path, aes_key, log_debug=None):
             if not url or not username or not ciphertext:
                 continue
             blob = bytes(ciphertext)
-            if blob[:3] not in (b'v10', b'v11'):
+            prefix = blob[:3]
+            if prefix not in (b'v10', b'v11'):
+                _dbg(f"chromium: skip {url!r}: unsupported prefix {prefix!r}")
                 skipped += 1
                 continue
             if len(blob) < 3 + 12 + 16:
+                _dbg(f"chromium: skip {url!r}: blob too short ({len(blob)} bytes)")
                 skipped += 1
                 continue
             nonce = blob[3:15]
@@ -215,7 +252,8 @@ def decrypt_chromium_with_key(login_data_path, aes_key, log_debug=None):
                     'utf-8', errors='ignore'
                 )
                 results.append((url, username, dec_pass))
-            except Exception:
+            except Exception as e:
+                _dbg(f"chromium: GCM auth failed for {url!r}: {e}")
                 skipped += 1
                 continue
         cur.close()

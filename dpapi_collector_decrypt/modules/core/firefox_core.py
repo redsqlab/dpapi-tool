@@ -23,6 +23,8 @@ oidValues = {
 }
 
 CKA_ID = unhexlify('f8000000000000000000000000000001')
+PBE_AES = '1.2.840.113549.1.5.13'
+PBE_3DES = '1.2.840.113549.1.12.5.1.3'
 
 
 def _getShortLE(d, a):
@@ -97,6 +99,22 @@ def _decodeLoginData(data):
     iv = asn1data[0][1][1].asOctets()
     ciphertext = asn1data[0][2].asOctets()
     return key_id, iv, ciphertext
+
+
+def _decrypt_cbc(key, algo, iv, ciphertext):
+    """Decrypt one login entry.
+
+    key4.db uses PBES2/AES-256 (PBE_AES: 16-byte IV, 16-byte blocks);
+    key3.db uses PBE-SHA1-3DES (PBE_3DES: 8-byte IV, 8-byte blocks).
+    Only one branch runs, depending on the profile's key database.
+    """
+    if algo == PBE_AES:
+        cipher = AES.new(key, AES.MODE_CBC, iv)
+        return unpad(cipher.decrypt(ciphertext), AES.block_size)
+    if algo == PBE_3DES:
+        cipher = DES3.new(key, DES3.MODE_CBC, iv)
+        return unpad(cipher.decrypt(ciphertext), DES3.block_size)
+    raise ValueError(f"unsupported PBE algorithm: {algo}")
 
 
 def _getLoginData(directory, log_info=None):
@@ -185,7 +203,8 @@ def _decryptPBE(decodedItem, masterPassword, globalSalt, log_info=None):
         iv = b'\x04\x0e' + decodedItem[0][0][1][1][1].asOctets()
         cipherT = decodedItem[0][1].asOctets()
         clearText = AES.new(key, AES.MODE_CBC, iv).decrypt(cipherT)
-        return clearText, pbeAlgo
+        # Strip PKCS#7 padding: the decrypted key material is keyLength bytes.
+        return clearText[:keyLength], pbeAlgo
     else:
         _log(f"firefox: unsupported PBE algorithm: {pbeAlgo}")
         return None, None
@@ -212,15 +231,20 @@ def _getKey(masterPassword, directory, log_info=None):
         if clearText == b'password-check\x02\x02':
             _log("firefox: password check OK")
             c.execute("SELECT a11,a102 FROM nssPrivate;")
-            for row in c:
-                if row[0] != None:
+            row = None
+            for candidate in c:
+                if candidate[0] is not None:
+                    row = candidate
                     break
-            a11 = row[0]
-            a102 = row[1]
+            if row is None:
+                _log("firefox: no usable entry in nssPrivate")
+                return None, None
+            a11, a102 = row
             if a102 == CKA_ID:
                 decoded_a11 = decoder.decode(a11)
                 clearText, algo = _decryptPBE(decoded_a11, masterPassword, globalSalt, log_info)
-                return clearText[:24], algo
+                # AES-256 needs the full 32-byte key; 3DES uses 24 bytes.
+                return clearText, algo
             else:
                 _log("firefox: CKA_ID mismatch in nssPrivate")
         else:
@@ -247,7 +271,7 @@ def decrypt_firefox_profile(profile_dir, master_password=b'', log_info=None):
     if key is None:
         return None, "Failed to derive key (maybe master password is set)"
 
-    _log(f"firefox: key derived (algo={algo})")
+    _log(f"firefox: key derived (algo={algo}, key_len={len(key)})")
 
     logins = _getLoginData(profile_path, log_info)
     if not logins:
@@ -260,10 +284,10 @@ def decrypt_firefox_profile(profile_dir, master_password=b'', log_info=None):
         try:
             iv_u = i[0][1]
             ct_u = i[0][2]
-            user = unpad(DES3.new(key, DES3.MODE_CBC, iv_u).decrypt(ct_u), 8).decode('utf-8', errors='ignore')
+            user = _decrypt_cbc(key, algo, iv_u, ct_u).decode('utf-8', errors='ignore')
             iv_p = i[1][1]
             ct_p = i[1][2]
-            pwd = unpad(DES3.new(key, DES3.MODE_CBC, iv_p).decrypt(ct_p), 8).decode('utf-8', errors='ignore')
+            pwd = _decrypt_cbc(key, algo, iv_p, ct_p).decode('utf-8', errors='ignore')
             results.append((i[2], user, pwd))
         except Exception as e:
             _log(f"firefox: failed to decrypt entry: {e}")

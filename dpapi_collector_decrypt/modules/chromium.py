@@ -1,5 +1,6 @@
 import os
 import glob
+import json
 import re
 import subprocess
 from .base import BaseModule
@@ -271,7 +272,15 @@ class Module(BaseModule):
             for login_data in login_files:
                 self.log_info(f"{name}: Login Data  = {login_data}")
 
-            if has_v20_key(local_state):
+            has_abe = has_v20_key(local_state)
+            try:
+                with open(local_state, 'r', encoding='utf-8') as fh:
+                    os_crypt = json.load(fh).get('os_crypt', {})
+                self.log_debug(f"{name}: has_v20_key={has_abe}, os_crypt keys={sorted(os_crypt.keys())}")
+            except Exception as e:
+                self.log_debug(f"{name}: Local State parse error: {e}")
+
+            if has_abe:
                 self._process_v20(
                     name, local_state, login_files,
                     system_hive, security_hive, system_protect,

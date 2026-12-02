@@ -20,6 +20,8 @@ import importlib
 import re
 import shutil
 import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 COLOR_RESET = "\033[0m"
 COLOR_ORANGE = "\033[38;5;208m"
@@ -33,8 +35,18 @@ RESULT_FILE = None
 _log_fh = None
 _result_fh = None
 
-_current_ip = ""
-_current_user = ""
+_io_lock = threading.RLock()
+_tls = threading.local()
+
+
+def _set_current(ip, user):
+    _tls.ip = ip
+    _tls.user = user
+
+
+def _current():
+    return getattr(_tls, 'ip', ''), getattr(_tls, 'user', '')
+
 
 HEX32 = re.compile(r'^[0-9a-fA-F]{32}$')
 HEX32_ANY = re.compile(r'[0-9a-fA-F]{32}')
@@ -50,16 +62,18 @@ MODULE_ALIASES = {
 
 def _write_log(msg):
     global _log_fh
-    if _log_fh:
-        _log_fh.write(msg + "\n")
-        _log_fh.flush()
+    with _io_lock:
+        if _log_fh:
+            _log_fh.write(msg + "\n")
+            _log_fh.flush()
 
 
 def _write_result(msg):
     global _result_fh
-    if _result_fh:
-        _result_fh.write(msg + "\n")
-        _result_fh.flush()
+    with _io_lock:
+        if _result_fh:
+            _result_fh.write(msg + "\n")
+            _result_fh.flush()
 
 
 def highlight(text):
@@ -67,14 +81,16 @@ def highlight(text):
 
 
 def _prefix():
-    if _current_ip and _current_user:
-        return f"{COLOR_CYAN}[{_current_ip}] [{_current_user}]{COLOR_RESET} "
+    ip, user = _current()
+    if ip and user:
+        return f"{COLOR_CYAN}[{ip}] [{user}]{COLOR_RESET} "
     return ""
 
 
 def _prefix_log():
-    if _current_ip and _current_user:
-        return f"[{_current_ip}] [{_current_user}] "
+    ip, user = _current()
+    if ip and user:
+        return f"[{ip}] [{user}] "
     return ""
 
 
@@ -248,7 +264,7 @@ def check_dependencies():
         sys.exit(1)
 
 def main():
-    global _log_fh, _result_fh, _current_ip, _current_user, LOG_FILE, RESULT_FILE
+    global _log_fh, _result_fh, LOG_FILE, RESULT_FILE
 
     parser = argparse.ArgumentParser(
         prog='dpapi_collector_decrypt',
@@ -262,6 +278,8 @@ def main():
     parser.add_argument('-master-password', default='', help='Firefox master password')
     parser.add_argument('--debug', action='store_true',
                         help='Print raw impacket/dploot output (MASTERKEYFILE, CREDENTIAL, ERROR, ...)')
+    parser.add_argument('-j', '--jobs', type=int, default=min(4, os.cpu_count() or 1),
+                        help='Parallel worker threads (default: min(4, CPU count); 1 = sequential)')
     args = parser.parse_args()
 
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -283,20 +301,24 @@ def main():
     _result_fh = open(RESULT_FILE, "w", encoding="utf-8")
 
     def log_info(msg):
-        print(f"{_prefix()}{msg}")
-        _write_log(f"{_prefix_log()}{msg}")
+        with _io_lock:
+            print(f"{_prefix()}{msg}")
+            _write_log(f"{_prefix_log()}{msg}")
 
     def log_success(msg):
-        print(f"{_prefix()}{COLOR_GREEN}{msg}{COLOR_RESET}")
-        _write_log(f"{_prefix_log()}{msg}")
+        with _io_lock:
+            print(f"{_prefix()}{COLOR_GREEN}{msg}{COLOR_RESET}")
+            _write_log(f"{_prefix_log()}{msg}")
 
     def log_warn(msg):
-        print(f"{_prefix()}{msg}")
-        _write_log(f"{_prefix_log()}{msg}")
+        with _io_lock:
+            print(f"{_prefix()}{msg}")
+            _write_log(f"{_prefix_log()}{msg}")
 
     def log_fail(msg):
-        print(f"{_prefix()}{COLOR_RED}{msg}{COLOR_RESET}")
-        _write_log(f"{_prefix_log()}{msg}")
+        with _io_lock:
+            print(f"{_prefix()}{COLOR_RED}{msg}{COLOR_RESET}")
+            _write_log(f"{_prefix_log()}{msg}")
 
     context = {
         'info': log_info,
@@ -359,6 +381,7 @@ def main():
 
     cred_users = {u for (_, u) in creds.keys()}
 
+    tasks = []
     for ip_dir in sorted(glob.glob(os.path.join(args.loot, '*'))):
         if not os.path.isdir(ip_dir):
             continue
@@ -366,11 +389,8 @@ def main():
 
         users_dir = os.path.join(ip_dir, 'Users')
         if not os.path.isdir(users_dir):
-            _current_ip = ip
-            _current_user = ""
+            _set_current(ip, "")
             log_info(f"No Users/ directory in {ip}")
-            _current_ip = ""
-            _current_user = ""
             continue
 
         for user_dir in sorted(glob.glob(os.path.join(users_dir, '*'))):
@@ -378,46 +398,61 @@ def main():
             if not os.path.isdir(user_dir):
                 continue
 
-            _current_ip = ip
-            _current_user = user
+            _set_current(ip, user)
 
             if not _user_matches(user, cred_users):
                 log_info("Skipping (does not match any cred user)")
-                _current_ip = ""
-                _current_user = ""
                 continue
 
             user_creds = get_creds_for_user(creds, user)
             for mod in modules:
-                mod_name = getattr(getattr(mod, 'Module', None), 'name', mod.__name__)
-                if mod_name == 'firefox':
-                    has_hash = any(c['type'] == 'hash' for c in user_creds)
-                    if has_hash:
-                        log_fail(
-                            "firefox: NTLM hash is not supported for Firefox (key4.db). "
-                            "Use the password or -master-password."
-                        )
-                try:
-                    instance = mod.Module(
-                        context, user_creds, backup_keys,
-                        args.loot, args.debug, args.master_password
-                    )
-                    results = instance.process(ip, user, user_dir)
-                    if results:
-                        for row in results:
-                            if len(row) == 4:
-                                browser, target, username, password = row
-                            else:
-                                target, username, password = row
-                                browser = instance.name
-                            print(f"{_prefix()}  {browser}: {highlight(f'{target} | {username} | {password}')}")
-                            _write_result(f"[{ip}] [{user}] [{browser}] {target} | {username} | {password}")
-                            _write_log(f"{_prefix_log()}  {browser}: {target} | {username} | {password}")
-                except Exception as e:
-                    log_fail(f"{mod.__name__}: error: {e!r}")
+                tasks.append((ip, user, user_dir, user_creds, mod))
 
-            _current_ip = ""
-            _current_user = ""
+    _set_current("", "")
+
+    def _run_task(ip, user, user_dir, user_creds, mod):
+        _set_current(ip, user)
+        mod_name = getattr(getattr(mod, 'Module', None), 'name', mod.__name__)
+        try:
+            if mod_name == 'firefox':
+                has_hash = any(c['type'] == 'hash' for c in user_creds)
+                if has_hash:
+                    log_fail(
+                        "firefox: NTLM hash is not supported for Firefox (key4.db). "
+                        "Use the password or -master-password."
+                    )
+            instance = mod.Module(
+                context, list(user_creds), backup_keys,
+                args.loot, args.debug, args.master_password
+            )
+            results = instance.process(ip, user, user_dir)
+            if results:
+                for row in results:
+                    if len(row) == 4:
+                        browser, target, username, password = row
+                    else:
+                        target, username, password = row
+                        browser = instance.name
+                    with _io_lock:
+                        print(f"{_prefix()}  {browser}: {highlight(f'{target} | {username} | {password}')}")
+                        _write_result(f"[{ip}] [{user}] [{browser}] {target} | {username} | {password}")
+                        _write_log(f"{_prefix_log()}  {browser}: {target} | {username} | {password}")
+        except Exception as e:
+            log_fail(f"{mod.__name__}: error: {e!r}")
+        finally:
+            _set_current("", "")
+
+    jobs = max(1, args.jobs)
+    if tasks:
+        log_info(f"Tasks: {len(tasks)}, jobs: {jobs}")
+        if jobs == 1:
+            for task in tasks:
+                _run_task(*task)
+        else:
+            with ThreadPoolExecutor(max_workers=jobs) as executor:
+                futures = [executor.submit(_run_task, *task) for task in tasks]
+                for future in futures:
+                    future.result()
 
     _log_fh.close()
     _result_fh.close()

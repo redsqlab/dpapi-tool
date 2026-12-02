@@ -173,6 +173,7 @@ python3 dpapi_collector_decrypt.py 'USER:PASSWORD' -loot /path/to/collected
 | `-modules` | список модулей через запятую (по умолчанию — все) |
 | `-master-password` | мастер-пароль Firefox (если установлен) |
 | `--debug` | подробный вывод, включая raw `impacket`/`dploot` output |
+| `-j`, `--jobs` | число потоков (по умолчанию `min(4, CPU)`; `1` — последовательно) |
 
 ### Модули
 
@@ -210,7 +211,15 @@ python3 dpapi_collector_decrypt.py 'USER:PASSWORD' \
 python3 dpapi_collector_decrypt.py 'USER:PASSWORD' \
     -loot /path/to/collected -modules firefox \
     -master-password 'MASTER_PASSWORD'
+
+# 8 потоков
+python3 dpapi_collector_decrypt.py 'USER:PASSWORD' \
+    -loot /path/to/collected -j 8
 ```
+
+Задачи `(пользователь, модуль)` по умолчанию выполняются в несколько потоков
+(`-j`). Порядок строк в консоли, логе и result-файле может быть
+недетерминированным; для последовательного порядка используйте `-j 1`.
 
 ## Форматы кредов
 
@@ -347,9 +356,20 @@ python3 dpapi_collector_decrypt.py 'USER:PASSWORD' -loot /path/to/collected
 
 ### Заблокированные файлы браузера
 
-Сборщик пытается скачать файл через `smbclient` при
-`STATUS_SHARING_VIOLATION` / `STATUS_LOCK_NOT_GRANTED`. Fallback передаёт
-креды в аргументах процесса — учитывайте это на многопользовательских машинах.
+Сборщик открывает файлы с
+`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, поэтому читает
+`Login Data`, `key4.db` и другие SQLite-файлы, даже когда браузер держит их
+открытыми. Если файл всё равно не скачался, сборщик пытается использовать
+Samba `smbclient` при `STATUS_SHARING_VIOLATION` / `STATUS_LOCK_NOT_GRANTED`.
+Это именно `smbclient` из пакета Samba, **не** `impacket-smbclient`; при его
+отсутствии fallback не сработает.
+
+Для диагностики запустите сборщик с `--debug` и проверьте строки
+`[download_file]`: там видно, был ли `getFile` отклонён и что ответил
+`smbclient`. Если `Local State` собрался, а `Login Data` — нет, это обычно
+означает, что файл удерживается браузером; обновление impacket и установка
+`smbclient` решают большинство таких случаев. Fallback передаёт креды в
+аргументах процесса — учитывайте это на многопользовательских машинах.
 
 ## Безопасность и обработка данных
 

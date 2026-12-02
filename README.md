@@ -141,12 +141,16 @@ netexec smb 10.0.0.10 -u USER -p 'PASSWORD' \
 
 - **CredMan**: `AppData/Roaming/Microsoft/Credentials`,
   `AppData/Local/Microsoft/Credentials`, `AppData/Roaming/Microsoft/Protect/<SID>`.
-- **Firefox**: `logins.json`, `key4.db`, `key3.db`, `prefs.js` — все профили.
+- **Firefox**: `logins.json`, `key4.db`, `key3.db`, `signons.sqlite`,
+  `prefs.js` — все профили.
 - **Chrome / Edge**: `Local State`, `Default/Login Data`, `Profile N/Login Data`.
 - **Opera / Opera GX**: `Local State`, `Login Data` в корне профиля,
   `Default/Login Data`, `Profile N/Login Data`.
 - **Yandex**: `Local State`, `Default/Ya Passman Data`,
   `Profile N/Ya Passman Data`.
+- **SQLite sidecars**: для `Login Data`, `key4.db`, `key3.db`,
+  `signons.sqlite` и `Ya Passman Data` дополнительно копируются
+  `-wal`, `-shm` и `-journal`, если они есть.
 - **PowerShell history**: `ConsoleHost_history.txt` — для каждого профиля.
 - **Wi-Fi**: `ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/<guid>/*.xml` —
   только с `C$`; через `ADMIN$` эти пути недоступны.
@@ -369,7 +373,8 @@ Samba `smbclient` при `STATUS_SHARING_VIOLATION` / `STATUS_LOCK_NOT_GRANTED`.
 `smbclient`. Если `Local State` собрался, а `Login Data` — нет, это обычно
 означает, что файл удерживается браузером; обновление impacket и установка
 `smbclient` решают большинство таких случаев. Fallback передаёт креды в
-аргументах процесса — учитывайте это на многопользовательских машинах.
+аргументах процесса и в debug-логе (`--debug`) — учитывайте это на
+многопользовательских машинах.
 
 ## Безопасность и обработка данных
 
@@ -388,7 +393,7 @@ Samba `smbclient` при `STATUS_SHARING_VIOLATION` / `STATUS_LOCK_NOT_GRANTED`.
 - v20 с `flag=3` (CNG/TPM) офлайн не расшифровывается;
 - Firefox с мастер-паролем требует `-master-password`;
 - `powershell_history` выводит все строки истории, а не только секреты;
-- fallback `smbclient` передаёт креды в аргументах процесса;
+- fallback `smbclient` передаёт креды в аргументах процесса и в debug-логе;
 - log/result создаются с правами по умолчанию — выставляйте `0600` вручную;
 - требуется `impacket>=0.12.0`;
 - `modules/core/firefox_core.py` основан на GPLv3-проекте

@@ -18,7 +18,7 @@ SQLITE_SIDECARS = ('-wal', '-shm', '-journal')
 
 class NXCModule:
     name = "dpapi_collector"
-    description = "Collect DPAPI (CredMan), browser, PowerShell history and Wi-Fi profiles (Windows-like layout)"
+    description = "Collect DPAPI (CredMan), browser and Wi-Fi profiles (Windows-like layout)"
     supported_protocols = ["smb"]
     opsec_safe = True
     multiple_hosts = True
@@ -31,11 +31,9 @@ class NXCModule:
 
         self.collect_credman = module_options.get("CREDMAN", "true").lower() in ("1", "true", "yes")
         self.collect_browsers = module_options.get("BROWSERS", "true").lower() in ("1", "true", "yes")
-        self.collect_powershell = module_options.get("POWERSHELL", "true").lower() in ("1", "true", "yes")
         self.collect_wifi = module_options.get("WIFI", "true").lower() in ("1", "true", "yes")
 
-        if not any([self.collect_credman, self.collect_browsers,
-                    self.collect_powershell, self.collect_wifi]):
+        if not any([self.collect_credman, self.collect_browsers, self.collect_wifi]):
             self.collect_enabled = False
             context.log.fail("All collection options are false — nothing to collect.")
             return
@@ -43,8 +41,7 @@ class NXCModule:
 
         context.log.debug(
             f"Loot dir: {self.out_dir}, credman={self.collect_credman}, "
-            f"browsers={self.collect_browsers}, powershell={self.collect_powershell}, "
-            f"wifi={self.collect_wifi}"
+            f"browsers={self.collect_browsers}, wifi={self.collect_wifi}"
         )
 
     def on_admin_login(self, context, connection):
@@ -231,14 +228,7 @@ class NXCModule:
                     except Exception:
                         pass
 
-                # --- PowerShell history ---
-                if self.collect_powershell:
-                    ps_history = f'{remote_home}\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadline\\ConsoleHost_history.txt'
-                    if self.download_file(smb, share_name, ps_history,
-                                          os.path.join(user_local, 'AppData', 'Roaming', 'Microsoft',
-                                                       'Windows', 'PowerShell', 'PSReadline',
-                                                       'ConsoleHost_history.txt'), auth=auth):
-                        found_any = True
+
 
         if not found_any:
             context.log.fail("[-] Nothing collected.")

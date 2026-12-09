@@ -9,6 +9,15 @@ class Module(BaseModule):
     name = "credman"
     description = "Credential Manager (RDP, SMB, generic)"
 
+    # Windows Live / Microsoft Account service entries are not useful
+    # credentials; they only add noise to loot and result files.
+    NOISE_MARKERS = ('virtualapp/didlogical',)
+
+    @classmethod
+    def _is_noise(cls, target, username):
+        text = f"{target or ''} {username or ''}".lower()
+        return any(marker in text for marker in cls.NOISE_MARKERS)
+
     def _find_credential_files(self, root):
         empty_found = []
         search_dirs = [
@@ -184,6 +193,13 @@ class Module(BaseModule):
                 parsed = self._try_credential(cf, mk_hex)
                 if parsed:
                     target, username, password = parsed
+                    if self._is_noise(target, username):
+                        self.log_info(
+                            f"credman: skipping system artifact "
+                            f"{target} | {username}"
+                        )
+                        recovered = True
+                        break
                     results.append((target, username, password))
                     self.log_success(
                         f"credman: recovered from {os.path.basename(cf)} "

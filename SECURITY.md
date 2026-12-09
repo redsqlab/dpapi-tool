@@ -7,7 +7,7 @@ own or have written permission to test. Do not use it against third-party
 systems.
 
 The collector reads credential stores (`Credentials`, `Protect`,
-`SYSTEM Protect`, PowerShell history). Such access is credential dumping and
+`SYSTEM Protect`). Such access is credential dumping and
 may be logged by Windows auditing and EDR. Only run it within the agreed scope.
 
 ## Reporting a vulnerability in this tool

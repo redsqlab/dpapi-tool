@@ -6,9 +6,8 @@
 > [!WARNING]
 > Только для авторизованного тестирования. Запускайте инструмент лишь по
 > письменной авторизации и в согласованном периметре. Сборщик не выполняет
-> команды на хосте, но читает `Credentials`, `Protect`, `SYSTEM Protect` и
-> историю PowerShell. `SYSTEM`/`SECURITY` hives при необходимости добавляются в
-> loot вручную.
+> команды на хосте, но читает `Credentials`, `Protect` и `SYSTEM Protect`.
+> `SYSTEM`/`SECURITY` hives при необходимости добавляются в loot вручную.
 
 
 ## Возможности
@@ -18,7 +17,6 @@
 - копирование файлов по SMB без выполнения команд на хосте;
 - Credential Manager (`Credentials`, `Credentials_Local`, `Protect`);
 - Firefox, Chrome, Edge, Opera, Opera GX, Yandex — все профили;
-- PowerShell history (`ConsoleHost_history.txt`);
 - Wi-Fi профили (`Wlansvc`) — только с `C$`;
 - `SYSTEM Protect` (`S-1-5-18`).
 
@@ -29,7 +27,6 @@
   (Chrome / Edge / Opera / Opera GX);
 - Firefox (`key4.db` / `key3.db`, мастер-пароль);
 - Yandex Browser (dploot);
-- PowerShell history;
 - Wi-Fi `keyMaterial` (SYSTEM DPAPI);
 - доменный backup key `.pvk` для CredMan / v10 / Yandex master key;
 - пароль или NTLM-хэш пользователя.
@@ -112,7 +109,6 @@ cp dpapi_collector/dpapi_collector.py ~/.nxc/modules/
 | `OUT` | `~/.nxc/collected` | Куда сохранять собранные данные |
 | `CREDMAN` | `true` | Собирать `Credentials`, `Credentials_Local`, `Protect` |
 | `BROWSERS` | `true` | Собирать Firefox, Chrome, Edge, Opera, Opera GX, Yandex |
-| `POWERSHELL` | `true` | Собирать `ConsoleHost_history.txt` для каждого профиля |
 | `WIFI` | `true` | Собирать Wi-Fi профили (`Wlansvc`), только с `C$` |
 
 ### Примеры
@@ -125,12 +121,12 @@ netexec smb 10.0.0.0/24 -u USER -p 'PASSWORD' \
 # Только CredMan
 netexec smb 10.0.0.0/24 -u USER -p 'PASSWORD' \
     -M dpapi_collector -o OUT=/path/to/collected \
-    BROWSERS=false POWERSHELL=false WIFI=false
+    BROWSERS=false WIFI=false
 
 # Только браузеры
 netexec smb 10.0.0.0/24 -u USER -p 'PASSWORD' \
     -M dpapi_collector -o OUT=/path/to/collected \
-    CREDMAN=false POWERSHELL=false WIFI=false
+    CREDMAN=false WIFI=false
 
 # Один хост с подробным выводом и fallback smbclient
 netexec smb 10.0.0.10 -u USER -p 'PASSWORD' \
@@ -151,7 +147,6 @@ netexec smb 10.0.0.10 -u USER -p 'PASSWORD' \
 - **SQLite sidecars**: для `Login Data`, `key4.db`, `key3.db`,
   `signons.sqlite` и `Ya Passman Data` дополнительно копируются
   `-wal`, `-shm` и `-journal`, если они есть.
-- **PowerShell history**: `ConsoleHost_history.txt` — для каждого профиля.
 - **Wi-Fi**: `ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/<guid>/*.xml` —
   только с `C$`; через `ADMIN$` эти пути недоступны.
 - **SYSTEM Protect**: `Windows/System32/Microsoft/Protect/S-1-5-18/`.
@@ -186,9 +181,11 @@ python3 dpapi_collector_decrypt.py 'USER:PASSWORD' -loot /path/to/collected
 | `credman` | — | Credential Manager (RDP, SMB, generic) |
 | `chromium` | `chrome`, `edge`, `opera`, `operagx` | Chrome / Edge / Opera / Opera GX (v10 + v20) |
 | `firefox` | — | Firefox (`key4.db` / `key3.db`) |
-| `powershell_history` | — | `ConsoleHost_history.txt` |
 | `wifi` | — | Wi-Fi `keyMaterial` (SYSTEM DPAPI) |
 | `yandex` | — | Yandex Browser |
+
+Служебные записи CredMan, у которых `target` или `username` содержат
+`virtualapp/didlogical`, пропускаются как неинформативные.
 
 ### Примеры
 
@@ -365,23 +362,13 @@ python3 dpapi_collector_decrypt.py 'USER:PASSWORD' -loot /path/to/collected
 `Login Data`, `key4.db` и другие SQLite-файлы, даже когда браузер держит их
 открытыми. Если файл всё равно не скачался, сборщик пытается использовать
 Samba `smbclient` при `STATUS_SHARING_VIOLATION` / `STATUS_LOCK_NOT_GRANTED`.
-Это именно `smbclient` из пакета Samba, **не** `impacket-smbclient`; при его
-отсутствии fallback не сработает.
-
-Для диагностики запустите сборщик с `--debug` и проверьте строки
-`[download_file]`: там видно, был ли `getFile` отклонён и что ответил
-`smbclient`. Если `Local State` собрался, а `Login Data` — нет, это обычно
-означает, что файл удерживается браузером; обновление impacket и установка
-`smbclient` решают большинство таких случаев. Fallback передаёт креды в
-аргументах процесса и в debug-логе (`--debug`) — учитывайте это на
-многопользовательских машинах.
 
 ## Безопасность и обработка данных
 
 - запускайте только по письменной авторизации, с согласованным scope и окном
   работ;
-- чтение `Credentials`, `Protect`, `SYSTEM Protect` и истории PowerShell
-  может фиксироваться аудитом и EDR.
+- чтение `Credentials`, `Protect` и `SYSTEM Protect` может фиксироваться
+  аудитом и EDR.
 
 Правила сообщения об уязвимостях и ограничения по данным — в
 [SECURITY.md](SECURITY.md).
@@ -392,7 +379,6 @@ Samba `smbclient` при `STATUS_SHARING_VIOLATION` / `STATUS_LOCK_NOT_GRANTED`.
   вручную для v20 и Wi-Fi;
 - v20 с `flag=3` (CNG/TPM) офлайн не расшифровывается;
 - Firefox с мастер-паролем требует `-master-password`;
-- `powershell_history` выводит все строки истории, а не только секреты;
 - fallback `smbclient` передаёт креды в аргументах процесса и в debug-логе;
 - log/result создаются с правами по умолчанию — выставляйте `0600` вручную;
 - требуется `impacket>=0.12.0`;

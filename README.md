@@ -46,18 +46,17 @@
 ## Установка
 
 ```bash
-git clone https://github.com/redsqlab/dpapi-tool.git dpapi-tool
-cd dpapi-tool
-
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r dpapi_collector_decrypt/requirements.txt
-
 # для fallback-скачивания заблокированных файлов
 sudo apt install smbclient
 
 # NetExec, если ещё не установлен (Kali / pipx)
 sudo apt install netexec || pipx install netexec
+
+git clone https://github.com/redsqlab/dpapi-tool.git dpapi-tool
+cd dpapi-tool
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r dpapi_collector_decrypt/requirements.txt
 
 # установить модуль сборщика в NetExec
 mkdir -p ~/.nxc/modules

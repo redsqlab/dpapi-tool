@@ -15,6 +15,7 @@ All output is printed to console and written to:
 import os
 import sys
 import glob
+import json
 import argparse
 import importlib
 import re
@@ -167,6 +168,37 @@ def _user_matches(folder_name, cred_users):
             return True
         if fn.startswith(cu + "."):
             return True
+    return False
+
+
+def _has_firefox_login_data(user_dir):
+    """Return True only when a Firefox profile actually has saved logins."""
+    profiles_dir = os.path.join(
+        user_dir, 'AppData', 'Roaming', 'Mozilla', 'Firefox', 'Profiles'
+    )
+    if not os.path.isdir(profiles_dir):
+        return False
+    for profile in glob.glob(os.path.join(profiles_dir, '*')):
+        if not os.path.isdir(profile):
+            continue
+        for name in ('logins.json', 'signons.sqlite'):
+            path = os.path.join(profile, name)
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) == 0:
+                    continue
+                if name == 'logins.json':
+                    try:
+                        with open(path, 'r', encoding='utf-8') as fh:
+                            data = json.load(fh)
+                    except Exception:
+                        # Non-empty but unreadable: assume it may contain logins.
+                        return True
+                    if data.get('logins'):
+                        return True
+                    continue
+                return True
+            except OSError:
+                continue
     return False
 
 
@@ -416,8 +448,10 @@ def main():
         try:
             if mod_name == 'firefox':
                 has_hash = any(c['type'] == 'hash' for c in user_creds)
-                if has_hash:
-                    log_fail(
+                has_password = any(c['type'] == 'password' for c in user_creds)
+                if (has_hash and not has_password and not args.master_password
+                        and _has_firefox_login_data(user_dir)):
+                    log_warn(
                         "firefox: NTLM hash is not supported for Firefox (key4.db). "
                         "Use the password or -master-password."
                     )

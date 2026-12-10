@@ -163,11 +163,13 @@ def _extractSecretKey(masterPassword, keyData, log_info=None):
     globalSalt = keyData[b'global-salt']
     cleartextData = _decryptMoz3DES(globalSalt, masterPassword, entrySalt, encryptedPasswd)
     if cleartextData != b'password-check\x02\x02':
-        _log("firefox: password check failed (master password is set?)")
-        return None
+        err = ("wrong master password; check -master-password" if masterPassword
+               else "master password is set; use -master-password")
+        _log(f"firefox: password check failed ({err})")
+        return None, err
     if CKA_ID not in keyData:
         _log("firefox: CKA_ID not found in key3.db")
-        return None
+        return None, "CKA_ID not found in key3.db"
     privKeyEntry = keyData[CKA_ID]
     saltLen = privKeyEntry[1]
     nameLen = privKeyEntry[2]
@@ -178,7 +180,7 @@ def _extractSecretKey(masterPassword, keyData, log_info=None):
     privKeyASN1 = decoder.decode(privKey)
     prKey = privKeyASN1[0][2].asOctets()
     prKeyASN1 = decoder.decode(prKey)
-    return long_to_bytes(prKeyASN1[0][3])
+    return long_to_bytes(prKeyASN1[0][3]), None
 
 
 def _decryptPBE(decodedItem, masterPassword, globalSalt, log_info=None):
@@ -223,40 +225,45 @@ def _getKey(masterPassword, directory, log_info=None):
         row = c.fetchone()
         if not row:
             _log("firefox: no password metadata in key4.db")
-            return None, None
+            return None, None, "no password metadata in key4.db"
         globalSalt = row[0]
         item2 = row[1]
         decodedItem2 = decoder.decode(item2)
         clearText, algo = _decryptPBE(decodedItem2, masterPassword, globalSalt, log_info)
-        if clearText == b'password-check\x02\x02':
-            _log("firefox: password check OK")
-            c.execute("SELECT a11,a102 FROM nssPrivate;")
-            row = None
-            for candidate in c:
-                if candidate[0] is not None:
-                    row = candidate
-                    break
-            if row is None:
-                _log("firefox: no usable entry in nssPrivate")
-                return None, None
-            a11, a102 = row
-            if a102 == CKA_ID:
-                decoded_a11 = decoder.decode(a11)
-                clearText, algo = _decryptPBE(decoded_a11, masterPassword, globalSalt, log_info)
-                # AES-256 needs the full 32-byte key; 3DES uses 24 bytes.
-                return clearText, algo
-            else:
-                _log("firefox: CKA_ID mismatch in nssPrivate")
-        else:
-            _log("firefox: password check failed (wrong master password?)")
-        return None, None
+        if clearText is None:
+            return None, None, "unsupported PBE algorithm"
+        if clearText != b'password-check\x02\x02':
+            err = ("wrong master password; check -master-password" if masterPassword
+                   else "master password is set; use -master-password")
+            _log(f"firefox: password check failed ({err})")
+            return None, None, err
+
+        _log("firefox: password check OK")
+        c.execute("SELECT a11,a102 FROM nssPrivate;")
+        row = None
+        for candidate in c:
+            if candidate[0] is not None and candidate[1] == CKA_ID:
+                row = candidate
+                break
+        if row is None:
+            _log("firefox: no usable entry with CKA_ID in nssPrivate")
+            return None, None, "no usable entry with CKA_ID in nssPrivate"
+
+        decoded_a11 = decoder.decode(row[0])
+        clearText, algo = _decryptPBE(decoded_a11, masterPassword, globalSalt, log_info)
+        if clearText is None:
+            return None, None, "unsupported PBE algorithm"
+        # AES-256 needs the full 32-byte key; 3DES uses 24 bytes.
+        return clearText, algo, None
     elif (directory / 'key3.db').exists():
         _log(f"firefox: reading key3.db at {directory / 'key3.db'}")
         keyData = _readBsddb(directory / 'key3.db')
-        key = _extractSecretKey(masterPassword, keyData, log_info)
-        return key, '1.2.840.113549.1.12.5.1.3'
+        key, err = _extractSecretKey(masterPassword, keyData, log_info)
+        if key is None:
+            return None, None, err or "failed to derive key from key3.db"
+        return key, '1.2.840.113549.1.12.5.1.3', None
     _log(f"firefox: no key4.db/key3.db in {directory}")
-    return None, None
+    return None, None, "no key4.db/key3.db"
 
 
 def decrypt_firefox_profile(profile_dir, master_password=b'', log_info=None):
@@ -267,9 +274,12 @@ def decrypt_firefox_profile(profile_dir, master_password=b'', log_info=None):
     profile_path = Path(profile_dir)
     _log(f"firefox: opening profile {profile_path}")
 
-    key, algo = _getKey(master_password, profile_path, log_info)
+    try:
+        key, algo, err = _getKey(master_password, profile_path, log_info)
+    except Exception as e:
+        return None, f"key database error: {e}"
     if key is None:
-        return None, "Failed to derive key (maybe master password is set)"
+        return None, err or "Failed to derive key"
 
     _log(f"firefox: key derived (algo={algo}, key_len={len(key)})")
 
